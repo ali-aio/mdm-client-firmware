@@ -235,16 +235,10 @@ public class MdmService extends Service {
         }
     };
 
-    // Battery wear (1.10.1): times the constant-current climb across a voltage ladder while
-    // charging (see BatteryWear) and reports the last finished climb as battery_cc, and keeps
-    // the raw battery curve on the device (see BatteryLog) for designing the health model.
-    // Both null on products without a battery and a charger. The last climb is kept across
-    // restarts so a keyframe after a reboot still carries it.
-    private BatteryWear batteryWear;
+    // The raw battery curve kept on the device (see BatteryLog) and sent to the server's battery
+    // log. Null on products without a battery and a charger. (The charge-climb wear signal,
+    // BatteryWear / battery_cc, was removed in 1.22.5 on 20 Nov 2026.)
     private BatteryLog batteryLog;
-    private volatile String lastClimbJson;
-    private static final String PREFS_BATTERY_WEAR = "mdm_battery_wear";
-    private static final String KEY_LAST_CLIMB = "last_climb";
 
     // Wi-Fi disconnect tracking: edge-detect connected→disconnected and keep the last
     // hour of event timestamps (elapsedRealtime millis) so getWifiDisconnects1h() is O(n).
@@ -477,29 +471,19 @@ public class MdmService extends Service {
                 + " wlc=" + product.hasWlc());
 
         if (product.hasBattery() && product.hasCharging()) {
-            batteryWear = new BatteryWear(SystemClock.elapsedRealtime(), isScreenOn());
             batteryLog = new BatteryLog(new File(getFilesDir(), "battery"));
-            lastClimbJson = getSharedPreferences(PREFS_BATTERY_WEAR, MODE_PRIVATE)
-                    .getString(KEY_LAST_CLIMB, null);
         }
         batteryReceiver = new BroadcastReceiver() {
             @Override public void onReceive(Context context, Intent intent) {
                 cachedBatteryIntent = intent;
                 int charging = extractCharging(intent) ? 1 : 0;
                 String chargerType = extractChargerType(intent);
-                if (batteryWear != null) {
+                if (batteryLog != null) {
                     int ichgUa = readChargeCurrentUa(intent);
                     logBattery("b", intent, ichgUa);
                     // On a healthy socket HTTP check-ins are rare, so the broadcast is what
                     // keeps the upload going; flushBatteryLog paces itself.
                     flushBatteryLog();
-                    // A climb that ends here on a charging edge rides the edge's push below;
-                    // one that ends without an edge (top rung reached, or a charge stop while
-                    // still plugged in) pushes on its own.
-                    if (feedBatteryWear(intent, ichgUa)
-                            && (lastChargingState == -1 || charging == lastChargingState)) {
-                        sendTelemetryOverWs();
-                    }
                 }
                 if (lastChargingState != -1 && charging != lastChargingState) {
                     boolean started = chargerFlap.onFlip(SystemClock.elapsedRealtime(),
@@ -552,10 +536,7 @@ public class MdmService extends Service {
         // with it off gives SCREEN_ON.
         screenOnReceiver = new BroadcastReceiver() {
             @Override public void onReceive(Context context, Intent intent) {
-                BatteryWear wear = batteryWear;
-                if (wear != null) {
-                    wear.onScreen(SystemClock.elapsedRealtime(),
-                            Intent.ACTION_SCREEN_ON.equals(intent.getAction()));
+                if (batteryLog != null) {
                     logBattery("s", getBatteryIntent(), Integer.MIN_VALUE);
                 }
             }
@@ -3761,13 +3742,6 @@ public class MdmService extends Service {
             extra.put("battery_present",
                     batteryIntent.getBooleanExtra(BatteryManager.EXTRA_PRESENT, true));
         }
-        // The last finished constant-current climb (BatteryWear) — the wear signal. It
-        // changes at most once per charge, so it is gated rather than volatile.
-        String climb = lastClimbJson;
-        if (climb != null) {
-            try { extra.put("battery_cc", new JSONObject(climb)); }
-            catch (JSONException ignored) { }
-        }
         // Screen on/off. The service already reads this to pace its polling; reporting it
         // lets the server separate "powered and in use" from "powered and idle", which is
         // the difference between a device working a shift and one sitting on a shelf.
@@ -3946,8 +3920,6 @@ public class MdmService extends Service {
             "kiosk_suspended", "offline_exit_at", "kiosk_staff_mode", "kiosk_relocked_at",
             // A flap starting or settling is one frame; the toggles inside it are none.
             "charger_flapping",
-            // A new charge climb (BatteryWear), at most one per charge.
-            "battery_cc",
             // The host app (HostApp): coarse and cached a minute, so it changes when the app
             // comes to the front, dies, or is updated, and with its usage minute by minute.
             "host_app"
@@ -4258,67 +4230,6 @@ public class MdmService extends Service {
                 intent.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, -1000) / 10.0,
                 screen, ichgMa, iin > 0 ? iin / 1000 : -1,
                 chargerFlap.isFlapping() ? 1 : 0, wlc, wlcOn);
-    }
-
-    /**
-     * Feeds one battery broadcast to BatteryWear; true when it finished a climb, which is
-     * then stored as battery_cc.
-     */
-    private boolean feedBatteryWear(Intent intent, int ichgUa) {
-        BatteryWear wear = batteryWear;
-        if (wear == null || intent == null) return false;
-        int plugged = intent.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0);
-        boolean charging = isChargingStatus(intent);
-        BatteryWear.Climb climb = wear.onSample(SystemClock.elapsedRealtime(), charging,
-                plugged != 0, chargerFlap.isFlapping(),
-                intent.getIntExtra(BatteryManager.EXTRA_VOLTAGE, -1),
-                intent.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, -1000) / 10.0,
-                ichgUa, intent.getIntExtra("max_charging_current", -1),
-                extractChargerType(intent));
-        if (climb == null) return false;
-        try {
-            String json = climbToJson(climb).toString();
-            lastClimbJson = json;
-            getSharedPreferences(PREFS_BATTERY_WEAR, MODE_PRIVATE).edit()
-                    .putString(KEY_LAST_CLIMB, json).apply();
-            Log.i(TAG, "Battery climb: " + json);
-            return true;
-        } catch (JSONException e) {
-            Log.w(TAG, "Battery climb not stored", e);
-            return false;
-        }
-    }
-
-    /**
-     * battery_cc: at (device wall clock, ms), mv0 + step (rung voltages), s (seconds from
-     * the first rung to each rung crossed), scr (cumulative screen-on seconds at each rung),
-     * end (top | unplug | stop), ichg_ma [min, max] (programmed charge current; -1 unknown),
-     * iin_ma (input limit, -1 unknown), plug, temp_c [min, max], gap_s (widest sample gap
-     * bracketing a crossing), n (samples).
-     */
-    private static JSONObject climbToJson(BatteryWear.Climb c) throws JSONException {
-        JSONArray s = new JSONArray();
-        JSONArray scr = new JSONArray();
-        for (int i = 0; i < c.sec.length; i++) {
-            s.put(c.sec[i]);
-            scr.put(c.screenSec[i]);
-        }
-        JSONObject o = new JSONObject();
-        o.put("at", System.currentTimeMillis());
-        o.put("mv0", c.firstRungMv);
-        o.put("step", BatteryWear.RUNG_STEP_MV);
-        o.put("s", s);
-        o.put("scr", scr);
-        o.put("end", c.end);
-        o.put("ichg_ma", new JSONArray().put(c.ichgMinMa).put(c.ichgMaxMa));
-        o.put("iin_ma", c.inputLimitMa);
-        o.put("plug", c.plug != null ? c.plug : "unknown");
-        if (!Double.isNaN(c.tempMinC)) {
-            o.put("temp_c", new JSONArray().put(c.tempMinC).put(c.tempMaxC));
-        }
-        o.put("gap_s", c.maxGapSec);
-        o.put("n", c.samples);
-        return o;
     }
 
     /** Record a Wi-Fi disconnect and prune events older than an hour. */
