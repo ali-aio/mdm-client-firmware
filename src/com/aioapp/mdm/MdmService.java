@@ -3984,8 +3984,8 @@ public class MdmService extends Service {
             "charger_flapping",
             // A new charge climb (BatteryWear), at most one per charge.
             "battery_cc",
-            // The host app (HostApp): coarse and cached a minute, so it changes when the app
-            // comes to the front, dies, or is updated, and with its usage minute by minute.
+            // The host app (HostApp): a frame when the app comes to the front, dies, or is
+            // updated; its minute-by-minute usage counters don't make one (sameAsBaseline).
             "host_app"
     };
     private static final String[] VOLATILE_EXTRA_KEYS = {
@@ -4026,6 +4026,7 @@ public class MdmService extends Service {
     /** Caller holds baselineLock. True when key's current value equals the last sent value. */
     private boolean sameAsBaseline(String key, JSONObject curExtra) {
         if (lastSentExtra == null) return false;
+        if ("host_app".equals(key)) return HostApp.stableKey(lastSentExtra.opt(key)).equals(HostApp.stableKey(curExtra.opt(key)));
         return String.valueOf(lastSentExtra.opt(key)).equals(String.valueOf(curExtra.opt(key)));
     }
 
