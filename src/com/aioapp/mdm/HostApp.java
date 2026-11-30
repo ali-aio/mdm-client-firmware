@@ -315,4 +315,28 @@ final class HostApp {
         c.set(Calendar.MILLISECOND, 0);
         return c.getTimeInMillis();
     }
+
+    /** The counters that move minute by minute while the app is used: memory, foreground minutes,
+     *  last use, traffic. They ride along in every frame that carries host_app, but on their own
+     *  they don't make one (API audit rec. 5, 30 Nov 2026: with the app on screen all day they made
+     *  every T7 send a frame and the server run an ingest every minute). */
+    private static final String[] COUNTERS = {"pss_mb", "fg_today_min", "last_used_at", "rx_today_kb", "tx_today_kb"};
+
+    /** host_app as compared for "did it change": the same object without the counters, as text.
+     *  Package, version, running / in front, started, exits and the variant list still count. */
+    static String stableKey(Object hostApp) {
+        if (!(hostApp instanceof JSONObject)) return String.valueOf(hostApp);
+        try {
+            JSONObject o = new JSONObject(hostApp.toString());
+            JSONArray vs = o.optJSONArray("variants");
+            if (vs != null) for (int i = 0; i < vs.length(); i++) {
+                JSONObject v = vs.optJSONObject(i);
+                if (v != null) for (String c : COUNTERS) v.remove(c);
+            }
+            for (String c : COUNTERS) o.remove(c);
+            return o.toString();
+        } catch (JSONException e) {
+            return String.valueOf(hostApp);
+        }
+    }
 }
