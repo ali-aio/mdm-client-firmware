@@ -450,7 +450,7 @@ public class UnlockActivity extends Activity {
         tick.setBackground(round(C_CORAL_SOFT, 0));
         col.addView(tick, sized(dp(96), dp(96), 0));
         col.addView(label("Staff mode on", C_TEXT, 27, FONT_MEDIUM), topMargin(dp(20)));
-        TextView sub = label("Guest mode is off until you switch it back.", C_TEXT, 15, FONT);
+        TextView sub = label("Tap Lock again at the top for guest mode.", C_TEXT, 15, FONT);
         sub.setAlpha(0.8f);
         col.addView(sub, topMargin(dp(8)));
         View bottom = new View(this);
