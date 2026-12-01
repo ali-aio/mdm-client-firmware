@@ -70,6 +70,8 @@ public class MdmService extends Service {
     private int relockIdx = 0;
     private final Handler relockHandler = new Handler(Looper.getMainLooper());
     private final Runnable relockRunnable = this::relockAfterDrop;
+    /** Sends kiosk_locked if it changed (a gated key: no change, no frame). */
+    private final Runnable reportLockState = this::sendTelemetryOverWs;
     private final Runnable lockDroppedRunnable = this::onLockTaskDropped;
     private TaskStackListener lockTaskListener;
     // Separate notification for app download/install progress, so it doesn't disturb the
@@ -580,11 +582,18 @@ public class MdmService extends Service {
 
         lockTaskListener = new TaskStackListener() {
             @Override public void onLockTaskModeChanged(int mode) {
+                // kiosk_locked tells the dashboard what the tablet really did (its Lock switch
+                // fills its knob only once this says so, 1.22.12): report a lock at once, and a
+                // drop after a pause, so the second or two a crashed app takes to come back
+                // (RelockCover) doesn't make the dashboard flicker.
+                relockHandler.removeCallbacks(reportLockState);
                 if (mode == ActivityManager.LOCK_TASK_MODE_LOCKED) {
                     relockHandler.post(() -> RelockCoverActivity.hide(MdmService.this));
+                    relockHandler.post(reportLockState);
                     return;
                 }
                 if (mode != ActivityManager.LOCK_TASK_MODE_NONE) return;
+                relockHandler.postDelayed(reportLockState, 3_000L);
                 relockHandler.removeCallbacks(lockDroppedRunnable);
                 relockHandler.post(lockDroppedRunnable);
             }
@@ -3767,6 +3776,9 @@ public class MdmService extends Service {
         // Actual live kiosk state: true once a technician has exited offline (the device is
         // out of lock-task even though the server's desired config still says kiosk on).
         extra.put("kiosk_suspended", KioskExit.isSuspended(MdmService.this));
+        // Whether the tablet really is in lock mode now (LOCKED, not pinned), so the dashboard
+        // can tell a lock it asked for from one the tablet has done (1.22.12).
+        extra.put("kiosk_locked", KioskManager.isProperlyLocked(MdmService.this));
         long offlineExitAt = KioskExit.pendingEventAt(MdmService.this);
         if (offlineExitAt > 0) {
             extra.put("offline_exit_at", offlineExitAt);
@@ -3992,7 +4004,7 @@ public class MdmService extends Service {
             // the dashboard showed kiosk on over an unlocked device until then. Gated,
             // the flip itself now forces a frame that carries both. (A frame lost in
             // flight is recovered server-side from latest_extra — processOfflineExit.)
-            "kiosk_suspended", "offline_exit_at", "kiosk_staff_mode", "kiosk_relocked_at",
+            "kiosk_suspended", "offline_exit_at", "kiosk_staff_mode", "kiosk_relocked_at", "kiosk_locked",
             // A flap starting or settling is one frame; the toggles inside it are none.
             "charger_flapping",
             // A new charge climb (BatteryWear), at most one per charge.
