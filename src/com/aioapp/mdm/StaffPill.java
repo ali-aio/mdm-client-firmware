@@ -28,10 +28,14 @@ import android.widget.TextView;
  */
 final class StaffPill {
     private static final String TAG = "StaffPill";
-    private static final int C_BG = Color.argb(240, 28, 24, 40);
-    private static final int C_LINE = Color.argb(41, 255, 255, 255);
-    private static final int C_CORAL = Color.parseColor("#F9674E");
-    private static final int C_BACK = Color.parseColor("#FFB199");
+    // A · Light (1 Dec 2026): a white card with a hairline, near-black "Staff mode", the
+    // coral dot, and "Back to guest mode" in the dashboard's coral text colour.
+    private static final int C_BG = Color.WHITE;
+    private static final int C_LINE = Color.parseColor("#E4E2DD");
+    private static final int C_TEXT = Color.parseColor("#1D1D1F");
+    private static final int C_SEP = Color.parseColor("#E4E2DD");
+    private static final int C_CORAL = Color.parseColor("#CF4529");
+    private static final int C_BACK = Color.parseColor("#A4351C");
 
     private final Context ctx;
     private final Runnable onBack;
@@ -101,7 +105,7 @@ final class StaffPill {
         bg.setColor(C_BG);
         bg.setStroke(dp(1), C_LINE);
         pill.setBackground(bg);
-        pill.setElevation(dp(4));
+        pill.setElevation(dp(6)); // the card's shadow reads it off any app beneath
         pill.setContentDescription("Staff mode. Back to guest mode");
         pill.setOnClickListener(x -> onBack.run());
 
@@ -117,9 +121,9 @@ final class StaffPill {
         pulse.setRepeatCount(ValueAnimator.INFINITE);
         pulse.start();
 
-        pill.addView(text("Staff mode", Color.WHITE, "aio-sans-medium"), margins(dp(7), 0));
+        pill.addView(text("Staff mode", C_TEXT, "aio-sans-medium"), margins(dp(7), 0));
         View sep = new View(ctx);
-        sep.setBackgroundColor(Color.argb(64, 255, 255, 255));
+        sep.setBackgroundColor(C_SEP);
         LinearLayout.LayoutParams sepLp = new LinearLayout.LayoutParams(dp(1), dp(14));
         sepLp.leftMargin = dp(9);
         sepLp.rightMargin = dp(9);

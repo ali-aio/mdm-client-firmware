@@ -48,16 +48,22 @@ import android.widget.TextView;
 public class UnlockActivity extends Activity {
     private static final String TAG = "UnlockActivity";
 
-    private static final int C_BG_TOP = Color.parseColor("#3A2B5E");
-    private static final int C_BG = Color.parseColor("#1B1530");
-    private static final int C_TEXT = Color.WHITE;
-    private static final int C_KICKER = Color.parseColor("#FFB199");
-    private static final int C_KEY = Color.argb(20, 255, 255, 255);
-    private static final int C_KEY_LINE = Color.argb(36, 255, 255, 255);
-    private static final int C_CORAL = Color.parseColor("#F9674E");
-    private static final int C_CORAL_OFF = Color.argb(72, 249, 103, 78);
-    private static final int C_ERR = Color.parseColor("#FFC1B4");
-    private static final int C_OK = Color.parseColor("#5BE38F");
+    // A · Light (picked 1 Dec 2026 from the dashboard's static/ux/lk/device-screens.html): the
+    // dashboard's own colours. A light grey screen, the venue and what happens on a white panel,
+    // white keys with a hairline, near-black dots, coral only on the unlock key and the messages.
+    private static final int C_BG = Color.parseColor("#F3F2EF");
+    private static final int C_PANEL = Color.WHITE;
+    private static final int C_RULE = Color.parseColor("#E8E6E1");
+    private static final int C_TEXT = Color.parseColor("#1D1D1F");
+    private static final int C_KICKER = Color.parseColor("#A4351C");
+    private static final int C_KEY = Color.WHITE;
+    private static final int C_KEY_LINE = Color.parseColor("#E4E2DD");
+    private static final int C_KEY_DOWN = Color.parseColor("#ECEAE5");
+    private static final int C_DOT_OFF = Color.parseColor("#CFCBC3");
+    private static final int C_CORAL = Color.parseColor("#CF4529");
+    private static final int C_CORAL_OFF = Color.parseColor("#F1C2B6");
+    private static final int C_CORAL_SOFT = Color.parseColor("#FDEEE9");
+    private static final int C_ERR = Color.parseColor("#A4351C");
     private static final Typeface FONT = Typeface.create("aio-sans", Typeface.NORMAL);
     private static final Typeface FONT_MEDIUM = Typeface.create("aio-sans-medium", Typeface.NORMAL);
 
@@ -113,13 +119,7 @@ public class UnlockActivity extends Activity {
 
     private View root(LinearLayout column) {
         FrameLayout root = new FrameLayout(this);
-        GradientDrawable bg = new GradientDrawable();
-        bg.setGradientType(GradientDrawable.RADIAL_GRADIENT);
-        bg.setColors(new int[] {Color.parseColor("#2C2350"), Color.parseColor("#161227"), Color.parseColor("#0F0C1C")});
-        bg.setGradientCenter(0f, 0f);
-        bg.setGradientRadius(Math.max(getResources().getDisplayMetrics().widthPixels,
-                getResources().getDisplayMetrics().heightPixels) * 1.15f);
-        root.setBackground(bg);
+        root.setBackgroundColor(C_BG);
         root.addView(column, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
         final int top = column.getPaddingTop(), bottom = column.getPaddingBottom();
@@ -153,11 +153,14 @@ public class UnlockActivity extends Activity {
         if (land) {
             row.addView(info, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f));
             View rule = new View(this);
-            rule.setBackgroundColor(Color.argb(18, 255, 255, 255));
+            rule.setBackgroundColor(C_RULE);
             row.addView(rule, new LinearLayout.LayoutParams(dp(1), LinearLayout.LayoutParams.MATCH_PARENT));
             row.addView(keys, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f));
         } else {
             row.addView(info, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+            View rule = new View(this);
+            rule.setBackgroundColor(C_RULE);
+            row.addView(rule, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(1)));
             row.addView(keys, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
         }
         updateEntry();
@@ -169,7 +172,8 @@ public class UnlockActivity extends Activity {
         LinearLayout col = new LinearLayout(this);
         col.setOrientation(LinearLayout.VERTICAL);
         col.setGravity(land ? Gravity.START : Gravity.CENTER_HORIZONTAL);
-        col.setPadding(dp(land ? 48 : 28), dp(land ? 40 : 30), dp(land ? 40 : 28), dp(land ? 32 : 4));
+        col.setPadding(dp(land ? 48 : 28), dp(land ? 40 : 30), dp(land ? 40 : 28), dp(land ? 32 : 24));
+        col.setBackgroundColor(C_PANEL);
         LinearLayout venue = (LinearLayout) venueRow();
         if (!land) venue.setGravity(Gravity.CENTER); // centred over the stacked text
         col.addView(venue);
@@ -184,7 +188,7 @@ public class UnlockActivity extends Activity {
         col.addView(title, startMargin(land, dp(6)));
         TextView sub = label(land ? "The device leaves guest mode until you switch it back. Your manager has the PIN."
                 : "Leaves guest mode until you switch it back.", C_TEXT, 15, FONT);
-        sub.setAlpha(0.62f);
+        sub.setAlpha(0.68f);
         sub.setMaxWidth(dp(340));
         sub.setLineSpacing(0, 1.2f);
         if (land) sub.setGravity(Gravity.START);
@@ -244,10 +248,12 @@ public class UnlockActivity extends Activity {
             if (pill) g.setCornerRadius(dp(20)); else g.setShape(GradientDrawable.OVAL);
             g.setColor(fill);
         }
-        ring.setStroke(dp(3), Color.WHITE);
+        // A hairline round a white key; the D-pad ring is coral.
+        if (fill == C_KEY) plain.setStroke(dp(1), C_KEY_LINE);
+        ring.setStroke(dp(3), C_CORAL);
         GradientDrawable down = new GradientDrawable();
         if (pill) down.setCornerRadius(dp(20)); else down.setShape(GradientDrawable.OVAL);
-        down.setColor(Color.argb(48, 255, 255, 255));
+        down.setColor(C_KEY_DOWN);
         d.addState(new int[] {android.R.attr.state_pressed}, down);
         d.addState(new int[] {android.R.attr.state_focused}, ring);
         d.addState(new int[] {}, plain);
@@ -267,6 +273,7 @@ public class UnlockActivity extends Activity {
         bg.setCornerRadius(dp(9));
         if (logo != null) {
             bg.setColor(Color.WHITE);
+            bg.setStroke(dp(1), C_KEY_LINE);
             ImageView iv = new ImageView(this);
             iv.setImageBitmap(logo);
             iv.setScaleType(ImageView.ScaleType.FIT_CENTER);
@@ -274,9 +281,8 @@ public class UnlockActivity extends Activity {
             tile.addView(iv, new FrameLayout.LayoutParams(
                     FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
         } else {
-            bg.setOrientation(GradientDrawable.Orientation.TL_BR);
-            bg.setColors(new int[] {C_CORAL, Color.parseColor("#7A80F6")});
-            TextView mark = label("AIO", C_TEXT, 10, FONT_MEDIUM);
+            bg.setColor(C_CORAL);
+            TextView mark = label("AIO", Color.WHITE, 10, FONT_MEDIUM);
             tile.addView(mark, new FrameLayout.LayoutParams(
                     FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
         }
@@ -440,8 +446,8 @@ public class UnlockActivity extends Activity {
         LinearLayout col = column();
         View spacer = new View(this);
         col.addView(spacer, new LinearLayout.LayoutParams(1, 0, 1f));
-        TextView tick = label("✓", C_OK, 46, FONT_MEDIUM);
-        tick.setBackground(round(Color.argb(46, 91, 227, 143), 0));
+        TextView tick = label("✓", C_CORAL, 46, FONT_MEDIUM);
+        tick.setBackground(round(C_CORAL_SOFT, 0));
         col.addView(tick, sized(dp(96), dp(96), 0));
         col.addView(label("Staff mode on", C_TEXT, 27, FONT_MEDIUM), topMargin(dp(20)));
         TextView sub = label("Guest mode is off until you switch it back.", C_TEXT, 15, FONT);
@@ -515,7 +521,7 @@ public class UnlockActivity extends Activity {
                 } else {
                     paint.setStyle(Paint.Style.STROKE);
                     paint.setStrokeWidth(dpf(1.5f));
-                    paint.setColor(Color.argb(140, 255, 255, 255));
+                    paint.setColor(C_DOT_OFF);
                 }
                 c.drawCircle(x, y, i < count ? r : r - dpf(0.75f), paint);
                 x += 2 * r + gap;
@@ -541,7 +547,7 @@ public class UnlockActivity extends Activity {
             paint.setColor(on ? C_CORAL : C_CORAL_OFF);
             c.drawCircle(cx, cy, Math.min(w, h) / 2f, paint);
 
-            int ink = on ? Color.WHITE : Color.argb(115, 255, 255, 255);
+            int ink = Color.WHITE;
             float bw = dpf(18), bh = dpf(13), bt = cy - dpf(1);
             // Shackle, swung open to the left.
             paint.setStyle(Paint.Style.STROKE);
@@ -554,12 +560,12 @@ public class UnlockActivity extends Activity {
             // Body with a keyhole.
             paint.setStyle(Paint.Style.FILL);
             c.drawRoundRect(new RectF(cx - bw / 2f, bt, cx + bw / 2f, bt + bh), dpf(3), dpf(3), paint);
-            paint.setColor(on ? C_CORAL : C_BG);
+            paint.setColor(on ? C_CORAL : C_CORAL_OFF);
             c.drawCircle(cx, bt + bh * 0.45f, dpf(2), paint);
             if (isFocused()) { // the D-pad is on it
                 paint.setStyle(Paint.Style.STROKE);
                 paint.setStrokeWidth(dpf(3));
-                paint.setColor(Color.WHITE);
+                paint.setColor(C_TEXT);
                 c.drawCircle(cx, cy, Math.min(w, h) / 2f - dpf(1.5f), paint);
             }
         }

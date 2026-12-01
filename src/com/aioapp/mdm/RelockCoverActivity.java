@@ -41,11 +41,13 @@ public class RelockCoverActivity extends Activity {
     static final String ACTION_DONE = "com.aioapp.mdm.action.RELOCK_COVER_DONE";
     private static final long MAX_MS = 8_000L;
 
-    private static final int C_BG_TOP = Color.parseColor("#3A2B5E");
-    private static final int C_BG = Color.parseColor("#1B1530");
-    private static final int C_TITLE = Color.parseColor("#FFFFFF");
-    private static final int C_SUB = Color.parseColor("#C9C5D8");
-    private static final int C_CORAL = Color.parseColor("#F9674E");
+    // A · Light (1 Dec 2026): the dashboard's light grey, near-black title, grey line under it,
+    // and a thin coral line that runs while the app comes back (no spinner ring).
+    private static final int C_BG = Color.parseColor("#F3F2EF");
+    private static final int C_TITLE = Color.parseColor("#1D1D1F");
+    private static final int C_SUB = Color.parseColor("#6B6B70");
+    private static final int C_LINE = Color.parseColor("#E4E2DD");
+    private static final int C_CORAL = Color.parseColor("#CF4529");
 
     private final Handler ui = new Handler(Looper.getMainLooper());
     private final Runnable timeout = this::finish;
@@ -117,15 +119,10 @@ public class RelockCoverActivity extends Activity {
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
         root.setGravity(Gravity.CENTER);
-        root.setBackground(new GradientDrawable(GradientDrawable.Orientation.TL_BR,
-                new int[] {C_BG_TOP, C_BG}));
+        root.setBackgroundColor(C_BG);
 
-        // Logo tile inside a coral ring that spins.
+        // The venue's logo (or the AIO tile), then the title and a thin coral line that runs.
         FrameLayout ring = new FrameLayout(this);
-        ProgressBar spin = new ProgressBar(this);
-        spin.setIndeterminate(true);
-        spin.setIndeterminateTintList(ColorStateList.valueOf(C_CORAL));
-        ring.addView(spin, new FrameLayout.LayoutParams(dp(132), dp(132), Gravity.CENTER));
 
         FrameLayout tile = new FrameLayout(this);
         GradientDrawable tileBg = new GradientDrawable();
@@ -133,6 +130,7 @@ public class RelockCoverActivity extends Activity {
         Bitmap logo = VenueIcon.icon(this);
         if (logo != null && GuestInfo.load(this).hasRestaurant()) {
             tileBg.setColor(Color.WHITE);
+            tileBg.setStroke(dp(1), C_LINE);
             ImageView iv = new ImageView(this);
             iv.setImageBitmap(logo);
             iv.setScaleType(ImageView.ScaleType.FIT_CENTER);
@@ -140,8 +138,7 @@ public class RelockCoverActivity extends Activity {
             tile.addView(iv, new FrameLayout.LayoutParams(
                     FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
         } else {
-            tileBg.setColors(new int[] {C_CORAL, Color.parseColor("#7A80F6")});
-            tileBg.setOrientation(GradientDrawable.Orientation.TL_BR);
+            tileBg.setColor(C_CORAL);
             TextView mark = new TextView(this);
             mark.setText("AIO");
             mark.setTextColor(Color.WHITE);
@@ -155,10 +152,17 @@ public class RelockCoverActivity extends Activity {
         tile.setBackground(tileBg);
         tile.setClipToOutline(true);
         ring.addView(tile, new FrameLayout.LayoutParams(dp(64), dp(64), Gravity.CENTER));
-        root.addView(ring, new LinearLayout.LayoutParams(dp(132), dp(132)));
+        root.addView(ring, new LinearLayout.LayoutParams(dp(64), dp(64)));
 
-        root.addView(label("Just a moment", C_TITLE, 26, "aio-sans-medium", dp(28)));
-        root.addView(label("Getting the menu ready", C_SUB, 15, "aio-sans", dp(6)));
+        root.addView(label("Just a moment", C_TITLE, 26, "aio-sans-medium", dp(24)));
+        ProgressBar line = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+        line.setIndeterminate(true);
+        line.setIndeterminateTintList(ColorStateList.valueOf(C_CORAL));
+        line.setProgressBackgroundTintList(ColorStateList.valueOf(C_LINE));
+        LinearLayout.LayoutParams lineLp = new LinearLayout.LayoutParams(dp(180), dp(4));
+        lineLp.topMargin = dp(16);
+        root.addView(line, lineLp);
+        root.addView(label("Getting the menu ready", C_SUB, 15, "aio-sans", dp(14)));
         return root;
     }
 
