@@ -381,6 +381,8 @@ public class MdmService extends Service {
     private JSONObject lastSentExtra = null;          // guarded by baselineLock
     private int lastSentBattery = Integer.MIN_VALUE;  // guarded by baselineLock
     private volatile boolean forceKeyframe = true;
+    /** applyConfig moved the lock state: send telemetry at the end of it (see there). */
+    private volatile boolean kioskStateMoved = false;
 
     /** Sent by UnlockActivity after a verified PIN exit, to report the new state at once. */
     public static final String ACTION_KIOSK_EXITED = "com.aioapp.mdm.action.KIOSK_EXITED";
@@ -1851,6 +1853,7 @@ public class MdmService extends Service {
             if (ack > 0 && ack == KioskExit.pendingEventAt(MdmService.this)) {
                 KioskExit.clearPendingEvent(MdmService.this);
                 KioskExit.setSuspended(MdmService.this, false);
+                kioskStateMoved = true;
             }
         } catch (Exception e) {
             Log.e(TAG, "offline-exit savePolicy error: " + e.getMessage());
@@ -1896,9 +1899,19 @@ public class MdmService extends Service {
                 }
                 updateStaffPill();
                 kioskLastSig = kioskSig;
+                kioskStateMoved = true;
             }
         } catch (Exception e) {
             Log.e(TAG, "kiosk applyAndSave error: " + e.getMessage());
+        }
+        // The lock changed here (the exit acked, locked again, unlocked, staff mode over): say
+        // so now. On battery with a healthy socket the poll alarm, which is what sends
+        // telemetry, runs every 15 minutes, so the dashboard kept "Taken out" over a tablet
+        // that had been locked again for minutes (AT070AABU00122, 1 Dec 2026). The send only
+        // goes out when a gated key really changed.
+        if (kioskStateMoved) {
+            kioskStateMoved = false;
+            sendTelemetryOverWs();
         }
     }
 
