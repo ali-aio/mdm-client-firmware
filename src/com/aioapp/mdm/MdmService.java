@@ -141,6 +141,15 @@ public class MdmService extends Service {
     private OtaUpdateManager otaUpdateManager;
     private volatile String otaCommandId;  // set while an OTA is in progress
     private volatile boolean isCapturing = false;
+    // Remote screen steering (server 2 Dec 2026): start_capture's start_bitrate / key_interval,
+    // the running H.264 encoder for request_keyframe and capture_params, and the send-side
+    // drop state (see runH264Loop).
+    private volatile int remoteStartBitrate = 0;
+    private volatile int remoteKeyInterval = 1;
+    private volatile android.media.MediaCodec remoteCodec;
+    private volatile int remoteBitrate = 0;
+    private volatile int remoteMaxBitrate = 0;
+    private volatile long remoteKeyAskMs = 0;
     // Live logcat streams keyed by request_id; the Process is killed to stop a stream.
     private final java.util.Map<String, java.lang.Process> logcatStreams = new java.util.concurrent.ConcurrentHashMap<>();
     // Command ids the server told us to cancel (operator deleted the action). An
@@ -2251,14 +2260,27 @@ public class MdmService extends Service {
                     int bitrate = Math.max(250000, Math.min(20000000, msg.optInt("bitrate", 4000000)));
                     if (!isCapturing) {
                         isCapturing = true;
+                        remoteStartBitrate = msg.optInt("start_bitrate", 0);
+                        remoteKeyInterval = Math.max(1, Math.min(10, msg.optInt("key_interval", 1)));
                         acquireRemoteWakeLock();
                         runCaptureLoop(codec, quality, scale, maxFps, bitrate);
+                    } else {
+                        // A new page on a stream that is still running: it needs a key frame.
+                        requestRemoteKeyFrame(false);
                     }
                 });
                 break;
             case "stop_capture":
                 isCapturing = false;
                 releaseRemoteWakeLock();
+                break;
+            case "request_keyframe":
+                // The page joined, or a frame was lost between here and its decoder.
+                requestRemoteKeyFrame(false);
+                break;
+            case "capture_params":
+                // The bitrate the server's controller settled on for the link.
+                setRemoteBitrate(msg.optInt("bitrate", 0));
                 break;
             case "adb_tunnel_open": {
                 // An admin's `adb connect` reached the server: carry adbd (127.0.0.1:port)
@@ -2776,6 +2798,8 @@ public class MdmService extends Service {
                 int bitrate = Math.max(250000, Math.min(20000000, payload.optInt("bitrate", 4000000)));
                 if (!isCapturing) {
                     isCapturing = true;
+                    remoteStartBitrate = payload.optInt("start_bitrate", 0);
+                    remoteKeyInterval = Math.max(1, Math.min(10, payload.optInt("key_interval", 1)));
                     acquireRemoteWakeLock();
                     heavyExecutor.submit(() -> runCaptureLoop(codec, quality, scale, maxFps, bitrate));
                 }
@@ -2924,15 +2948,23 @@ public class MdmService extends Service {
         android.hardware.display.VirtualDisplay vd = null;
         android.view.Surface surface = null;
         Thread sender = null;
-        final java.util.concurrent.ArrayBlockingQueue<byte[]> sendQ =
+        final java.util.concurrent.ArrayBlockingQueue<RemoteFrame> sendQ =
                 new java.util.concurrent.ArrayBlockingQueue<>(3);
+        // Start lower when the server says so (start_bitrate, 2 Dec 2026); it then steers the
+        // rate with capture_params between 250 kbit/s and the bitrate asked for.
+        remoteMaxBitrate = bitrate;
+        if (remoteStartBitrate >= 250000 && remoteStartBitrate < bitrate) bitrate = remoteStartBitrate;
+        remoteBitrate = bitrate;
+        final RemoteStats rs = new RemoteStats();
+        rs.width = w; rs.height = h;
         try {
             android.media.MediaFormat fmt = android.media.MediaFormat.createVideoFormat("video/avc", w, h);
             fmt.setInteger(android.media.MediaFormat.KEY_COLOR_FORMAT,
                     android.media.MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface);
             fmt.setInteger(android.media.MediaFormat.KEY_BIT_RATE, bitrate);
             fmt.setInteger(android.media.MediaFormat.KEY_FRAME_RATE, fps);
-            fmt.setInteger(android.media.MediaFormat.KEY_I_FRAME_INTERVAL, 1); // 1s key frames
+            // 1 s key frames, or key_interval from servers that also ask for one when needed.
+            fmt.setInteger(android.media.MediaFormat.KEY_I_FRAME_INTERVAL, remoteKeyInterval);
             // Baseline profile matches the browser's avc1.42E01E decoder config.
             fmt.setInteger(android.media.MediaFormat.KEY_PROFILE,
                     android.media.MediaCodecInfo.CodecProfileLevel.AVCProfileBaseline);
@@ -2957,6 +2989,7 @@ public class MdmService extends Service {
             mc.configure(fmt, null, null, android.media.MediaCodec.CONFIGURE_FLAG_ENCODE);
             surface = mc.createInputSurface();
             mc.start();
+            remoteCodec = mc;
 
             android.hardware.display.DisplayManager dm =
                     (android.hardware.display.DisplayManager) getSystemService(Context.DISPLAY_SERVICE);
@@ -2973,13 +3006,20 @@ public class MdmService extends Service {
             sender = new Thread(() -> {
                 try {
                     while (isCapturing || !sendQ.isEmpty()) {
-                        byte[] f = sendQ.poll(200, java.util.concurrent.TimeUnit.MILLISECONDS);
+                        RemoteFrame f = sendQ.poll(200, java.util.concurrent.TimeUnit.MILLISECONDS);
                         if (f != null && wsClient != null && wsClient.isConnected()) {
+                            // How long frames wait here: a socket that can't keep up blocks
+                            // sendBinary, so this is the device's own queueing delay.
+                            rs.noteWait(System.currentTimeMillis() - f.at);
                             try {
-                                wsClient.sendBinary(f);
+                                wsClient.sendBinary(f.data);
                             } catch (java.io.IOException io) {
                                 Log.w(TAG, "Frame send failed: " + io.getMessage());
                             }
+                        }
+                        String stats = rs.reportIfDue(remoteBitrate, sendQ);
+                        if (stats != null && wsClient != null && wsClient.isConnected()) {
+                            try { wsClient.send(stats); } catch (java.io.IOException ignored) {}
                         }
                     }
                 } catch (InterruptedException ie) {
@@ -2991,6 +3031,7 @@ public class MdmService extends Service {
             Log.i(TAG, "H.264 capture started — " + w + "x" + h + " fps=" + fps + " bitrate=" + bitrate);
             android.media.MediaCodec.BufferInfo info = new android.media.MediaCodec.BufferInfo();
             byte[] csd = null; // SPS/PPS, prepended to each key frame
+            boolean needKey = false;
             long sent = 0, lastLog = System.currentTimeMillis();
             while (isCapturing && wsClient != null && wsClient.isConnected()) {
                 int idx = mc.dequeueOutputBuffer(info, 100000); // 100ms
@@ -3028,7 +3069,20 @@ public class MdmService extends Service {
                 byte[] framed = new byte[payload.length + 1];
                 framed[0] = (byte) (isKey ? 1 : 0);
                 System.arraycopy(payload, 0, framed, 1, payload.length);
-                if (!sendQ.offer(framed)) { sendQ.poll(); sendQ.offer(framed); } // drop oldest
+                rs.noteEncoded(framed.length, info.presentationTimeUs);
+                // A full queue used to drop its oldest frame, and every delta after it then
+                // decoded into garbage on the page until the next key frame. Now: deltas are
+                // dropped from the first that doesn't fit until a key frame, which is asked for
+                // at once; a key frame replaces whatever stale frames are still queued.
+                RemoteFrame rf = new RemoteFrame(framed, isKey);
+                if (isKey) {
+                    if (!sendQ.offer(rf)) { rs.dropped += sendQ.size(); sendQ.clear(); sendQ.offer(rf); }
+                    needKey = false;
+                } else if (needKey || !sendQ.offer(rf)) {
+                    rs.dropped++;
+                    needKey = true;
+                    requestRemoteKeyFrame(true);
+                }
                 sent++;
                 if (System.currentTimeMillis() - lastLog >= 5000) {
                     Log.i(TAG, "H.264: " + sent + " frames in last 5s (" + framed.length + "B last)");
@@ -3040,10 +3094,102 @@ public class MdmService extends Service {
             Log.w(TAG, "H.264 capture unavailable: " + t);
             return false;
         } finally {
+            if (remoteCodec == mc) remoteCodec = null;
             try { if (vd != null) vd.release(); } catch (Exception ignored) {}
             try { if (mc != null) { mc.stop(); mc.release(); } } catch (Exception ignored) {}
             try { if (surface != null) surface.release(); } catch (Exception ignored) {}
             if (sender != null) sender.interrupt();
+        }
+    }
+
+    /** A key frame from the running H.264 encoder now; throttled callers get one per 500 ms. */
+    private void requestRemoteKeyFrame(boolean throttle) {
+        long now = android.os.SystemClock.uptimeMillis();
+        if (throttle && now - remoteKeyAskMs < 500) return;
+        remoteKeyAskMs = now;
+        android.media.MediaCodec mc = remoteCodec;
+        if (mc == null) return;
+        try {
+            android.os.Bundle b = new android.os.Bundle();
+            b.putInt(android.media.MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME, 0);
+            mc.setParameters(b);
+        } catch (Exception e) {
+            Log.w(TAG, "key frame request failed: " + e.getMessage());
+        }
+    }
+
+    /** capture_params: encode at bps from now on, within 250 kbit/s and the session's cap. */
+    private void setRemoteBitrate(int bps) {
+        android.media.MediaCodec mc = remoteCodec;
+        if (bps <= 0 || mc == null) return;
+        int b = Math.max(250000, Math.min(remoteMaxBitrate > 0 ? remoteMaxBitrate : bps, bps));
+        if (b == remoteBitrate) return;
+        try {
+            android.os.Bundle p = new android.os.Bundle();
+            p.putInt(android.media.MediaCodec.PARAMETER_KEY_VIDEO_BITRATE, b);
+            mc.setParameters(p);
+            remoteBitrate = b;
+            Log.i(TAG, "H.264 bitrate now " + b);
+        } catch (Exception e) {
+            Log.w(TAG, "bitrate change failed: " + e.getMessage());
+        }
+    }
+
+    /** One encoded frame on its way to the socket, with when it was queued. */
+    private static final class RemoteFrame {
+        final byte[] data;
+        final boolean key;
+        final long at = System.currentTimeMillis();
+        RemoteFrame(byte[] data, boolean key) { this.data = data; this.key = key; }
+    }
+
+    /**
+     * The stream's numbers for remote_stats (server 2 Dec 2026, which steers the bitrate by them
+     * and shows them on the remote page; older servers drop the message): encoder frames and
+     * bytes, screen-to-encoder delay, the longest a frame waited to be sent, drops. Written by
+     * the encoder loop and the sender thread, read and sent every 2 s by the sender.
+     */
+    private static final class RemoteStats {
+        int width, height;
+        volatile int dropped;
+        private int frames;
+        private long bytes, delaySumUs, waitMaxMs, startMs;
+        private int delayN;
+
+        synchronized void noteEncoded(int size, long ptsUs) {
+            frames++; bytes += size;
+            long d = System.nanoTime() / 1000 - ptsUs;
+            if (d >= 0 && d < 5000000) { delaySumUs += d; delayN++; }
+        }
+
+        synchronized void noteWait(long ms) { if (ms > waitMaxMs) waitMaxMs = ms; }
+
+        synchronized String reportIfDue(int bitrate, java.util.Collection<RemoteFrame> queued) {
+            long now = android.os.SystemClock.uptimeMillis();
+            if (startMs == 0) { startMs = now; return null; }
+            long span = now - startMs;
+            if (span < 2000) return null;
+            long qBytes = 0;
+            for (RemoteFrame f : queued) qBytes += f.data.length;
+            String out;
+            try {
+                JSONObject o = new JSONObject();
+                o.put("type", "remote_stats");
+                o.put("fps", Math.round(frames * 10000.0 / span) / 10.0);
+                o.put("kbps", Math.round(bytes / 1024.0 * 1000 / span));
+                o.put("bitrate", bitrate);
+                o.put("enc_ms", delayN > 0 ? Math.round(delaySumUs / 100.0 / delayN) / 10.0 : 0);
+                o.put("queue_ms", waitMaxMs);
+                o.put("queue_kb", qBytes / 1024);
+                o.put("dropped", dropped);
+                o.put("width", width);
+                o.put("height", height);
+                out = o.toString();
+            } catch (Exception e) {
+                out = null;
+            }
+            frames = 0; bytes = 0; delaySumUs = 0; delayN = 0; waitMaxMs = 0; dropped = 0; startMs = now;
+            return out;
         }
     }
 
