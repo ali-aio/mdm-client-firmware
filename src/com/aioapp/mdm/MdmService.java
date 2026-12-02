@@ -180,6 +180,10 @@ public class MdmService extends Service {
     private volatile MdmWebSocketClient wsClient;      // published from startWebSocket, read on many threads
     private volatile JSONArray cachedInstalledApps = null;  // invalidated from a package-change receiver thread
     private BroadcastReceiver packageChangeReceiver;
+    /** How long the app set must stay still before the list goes (registerPackageChangeReceiver). */
+    private static final long APPS_SETTLE_MS = 3_000L;
+    private final Handler appsHandler = new Handler(Looper.getMainLooper());
+    private final Runnable appsChanged = this::sendAppListNow;
     // Status line (notifications N2, 23 Oct 2026): "Connected to AIO" / "Offline · trying
     // again", or what a firmware update is doing while one runs. See statusLine().
     private volatile String otaTitle = null;
@@ -1768,6 +1772,8 @@ public class MdmService extends Service {
                 rememberSent(curExtra, curBattery);
             } catch (Exception e) {
                 forceKeyframe = true; // next send re-establishes the full baseline
+                // A list built for the failed frame marked itself sent: send it again.
+                sendFullAppList = true;
                 Log.e(TAG, "WS telemetry failed, falling back to HTTP: " + e.getMessage());
                 try {
                     JSONObject payload = buildCheckinPayload();
@@ -2343,16 +2349,23 @@ public class MdmService extends Service {
                 Log.i(TAG, "Wake from server (" + msg.optString("reason", "") + ") — polling for commands");
                 pollCommandsNow();
                 break;
-            case "checkin_now":
+            case "checkin_now": {
                 // Server nudge (e.g. an OTA was just assigned): do a full HTTP check-in
                 // immediately so the update resolves now instead of on the next periodic
                 // poll. performCheckin() self-guards against a concurrent poll.
+                // send_apps (server, 2 Dec 2026): an install or removal just finished and
+                // the server wants the app list itself, changed or not.
+                final boolean wantApps = msg.optBoolean("send_apps", false);
                 executor.submit(() -> {
-                    try { performCheckin(); } catch (Exception e) {
+                    try {
+                        if (wantApps) sendAppListNow();
+                        else performCheckin();
+                    } catch (Exception e) {
                         Log.e(TAG, "checkin_now error: " + e.getMessage());
                     }
                 });
                 break;
+            }
             case "wake_screen":
                 wakeScreen(null);
                 break;
@@ -2419,6 +2432,12 @@ public class MdmService extends Service {
                 String pkg = payload.optString("package", "");
                 if (pkg.isEmpty()) {
                     reportTerminal(cmdId, serialNumber, "failed", "missing package");
+                    break;
+                }
+                // Removed by hand before the command got here (1.22.14): say so in plain
+                // words rather than "uninstalled". The server reads "Already removed" as done.
+                if (!isPackageInstalled(pkg)) {
+                    reportTerminal(cmdId, serialNumber, "completed", "Already removed: " + pkg + " was not on the device");
                     break;
                 }
                 String err = uninstallPackage(pkg);
@@ -3519,6 +3538,16 @@ public class MdmService extends Service {
             return "error: " + e.getClass().getSimpleName() + ": " + e.getMessage();
         } finally {
             apkFile.delete();
+        }
+    }
+
+    /** Whether pkg is installed for this user (getPackageInfo finds it). */
+    private boolean isPackageInstalled(String pkg) {
+        try {
+            getPackageManager().getPackageInfo(pkg, 0);
+            return true;
+        } catch (android.content.pm.PackageManager.NameNotFoundException e) {
+            return false;
         }
     }
 
@@ -4899,16 +4928,33 @@ public class MdmService extends Service {
         packageChangeReceiver = new BroadcastReceiver() {
             @Override
             public void onReceive(Context context, Intent intent) {
-                Log.i(TAG, "Package changed, invalidating app cache + pushing refreshed list");
+                Log.i(TAG, "Package changed, invalidating app cache; list goes once it settles");
                 cachedInstalledApps = null;
-                // Push the refreshed app list right away as a keyframe so the dashboard
-                // reflects an install/uninstall in seconds instead of waiting for the
-                // ~5-minute HTTP safety-net check-in (WS deltas don't carry the app list).
-                forceKeyframe = true;
-                if (networkAvailable && !polling) performCheckin();
+                // Push the refreshed app list as a keyframe so the dashboard reflects an
+                // install/uninstall in seconds instead of waiting for the HTTP safety-net
+                // check-in (WS deltas don't carry the app list). An update is REMOVED +
+                // ADDED + REPLACED within a second, so wait for the set to settle and send
+                // once (1.22.14; it was a keyframe per broadcast).
+                appsHandler.removeCallbacks(appsChanged);
+                appsHandler.postDelayed(appsChanged, APPS_SETTLE_MS);
             }
         };
         registerReceiver(packageChangeReceiver, filter);
+    }
+
+    /**
+     * The full app list, now (1.22.14, 2 Dec 2026): after apps changed on the device, or
+     * when the server asks (checkin_now with send_apps, after an install or removal). The
+     * list goes even when only a version changed: the apps hash is package names only, so
+     * an update alone never sent it. Over the socket as a keyframe; with no socket, the
+     * HTTP check-in is made due now.
+     */
+    private void sendAppListNow() {
+        cachedInstalledApps = null;
+        sendFullAppList = true;
+        forceKeyframe = true;
+        if (wsClient == null || !wsClient.isConnected()) lastHttpCheckinAt = 0;
+        if (networkAvailable && !polling) performCheckin();
     }
 
     private JSONArray getCachedInstalledApps() {
@@ -5157,6 +5203,7 @@ public class MdmService extends Service {
         if (staffPill != null) staffPill.hide();
         relockHandler.removeCallbacks(relockRunnable);
         relockHandler.removeCallbacks(lockDroppedRunnable);
+        appsHandler.removeCallbacks(appsChanged);
         if (lockTaskListener != null) {
             try { ActivityTaskManager.getService().unregisterTaskStackListener(lockTaskListener); } catch (Exception ignored) {}
         }
