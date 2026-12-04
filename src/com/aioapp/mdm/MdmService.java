@@ -722,7 +722,8 @@ public class MdmService extends Service {
             String fg = KioskManager.foregroundPackage(this);
             // The client's own screens (the staff PIN pad, the re-lock cover) are allowed
             // over the host app in lock task; one of them in front is not a dropped lock.
-            if (!locked || !(pkg.equals(fg) || getPackageName().equals(fg))) {
+            // The package installer in front is the kiosk app updating itself (1.22.16).
+            if (!locked || !KioskManager.allowedInFront(this, pkg, fg)) {
                 Log.w(TAG, "kiosk watchdog: reasserting lock (state=" + KioskManager.lockState(this) + " fg=" + fg + " want=" + pkg + ")");
                 KioskManager.apply(this, dpm, adminComponent, cfg);
             }

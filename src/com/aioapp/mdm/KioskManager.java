@@ -29,6 +29,47 @@ public class KioskManager {
     }
 
     /** Apply kiosk config and persist it so it survives reboots. */
+    /** Package installers on this image (AOSP's, Google's), whichever are installed. */
+    static java.util.List<String> installerPackages(Context ctx) {
+        java.util.List<String> out = new java.util.ArrayList<>();
+        android.content.pm.PackageManager pm = ctx.getPackageManager();
+        for (String p : new String[]{"com.android.packageinstaller", "com.google.android.packageinstaller"}) {
+            try { pm.getPackageInfo(p, 0); out.add(p); } catch (Exception ignored) { }
+        }
+        // Whatever the image resolves an install to, in case it is neither of those.
+        try {
+            Intent i = new Intent(Intent.ACTION_INSTALL_PACKAGE);
+            i.setDataAndType(android.net.Uri.parse("content://x/y.apk"), "application/vnd.android.package-archive");
+            android.content.pm.ResolveInfo ri = pm.resolveActivity(i, 0);
+            if (ri != null && ri.activityInfo != null) {
+                String p = ri.activityInfo.packageName;
+                if (p != null && !"android".equals(p) && !out.contains(p)) out.add(p);
+            }
+        } catch (Exception ignored) { }
+        return out;
+    }
+
+    /** What lock task lets run: the kiosk app, this client, and the package installer. */
+    static String[] lockTaskAllowlist(Context ctx, String pkg) {
+        java.util.List<String> l = new java.util.ArrayList<>();
+        l.add(pkg);
+        l.add(ctx.getPackageName());
+        for (String p : installerPackages(ctx)) if (!l.contains(p)) l.add(p);
+        return l.toArray(new String[0]);
+    }
+
+    /**
+     * Whether the app in front is fine inside the lock: the kiosk app, this client's own
+     * screens (staff PIN pad, re-lock cover), or the package installer while the kiosk app
+     * updates itself. The watchdog must not relaunch the kiosk app over the installer, or
+     * the update is cut off half way.
+     */
+    static boolean allowedInFront(Context ctx, String pkg, String fg) {
+        if (fg == null) return false;
+        if (fg.equals(pkg) || fg.equals(ctx.getPackageName())) return true;
+        return installerPackages(ctx).contains(fg);
+    }
+
     public static void applyAndSave(Context ctx, DevicePolicyManager dpm,
                                     ComponentName admin, JSONObject config) {
         saveConfig(ctx, config);
@@ -84,8 +125,13 @@ public class KioskManager {
                 if (!ensureAdmin(dpm, admin)) return;
 
                 // 1. Whitelist the kiosk package AND mdm-client itself, so the offline-exit
-                //    UnlockActivity can surface over the locked kiosk app.
-                dpm.setLockTaskPackages(admin, new String[]{pkg, ctx.getPackageName()});
+                //    UnlockActivity can surface over the locked kiosk app, AND the system
+                //    package installer, so the kiosk app's own updater can show its install
+                //    screen (1.22.16, 4 Dec 2026: Nugget's in-app update hit "Lock Task Mode
+                //    violation … packageinstaller/InstallStart" and retried every ~20 ms with
+                //    its update screen eating every tap). Nothing in the installer opens
+                //    other apps: Settings and Home stay outside the lock.
+                dpm.setLockTaskPackages(admin, lockTaskAllowlist(ctx, pkg));
 
                 // 2. LOCK_TASK_FEATURE_NONE hides home, overview, notifications,
                 //    status bar, and global actions. The back button ALWAYS remains
@@ -108,7 +154,7 @@ public class KioskManager {
                 String fg = foregroundPackage(ctx);
                 // The client's own screens (staff PIN pad, re-lock cover) sit over the host app
                 // inside the same lock; relaunching the app here would close them.
-                if (isProperlyLocked(ctx) && (pkg.equals(fg) || ctx.getPackageName().equals(fg))) {
+                if (isProperlyLocked(ctx) && allowedInFront(ctx, pkg, fg)) {
                     Log.i(TAG, "Kiosk already LOCKED on " + pkg);
                 } else {
                     if (lockState(ctx) == ActivityManager.LOCK_TASK_MODE_PINNED) {
