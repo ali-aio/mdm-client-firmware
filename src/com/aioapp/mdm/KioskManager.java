@@ -48,25 +48,55 @@ public class KioskManager {
         return out;
     }
 
-    /** What lock task lets run: the kiosk app, this client, and the package installer. */
+    /**
+     * Android's permission screens on this image (AOSP's, Google's, or whatever answers a
+     * permission request). An app that was just updated often asks for a permission on its
+     * first start (1.22.20, 22 Dec 2026: Nugget asked for the microphone after updating
+     * itself, and the watchdog kept putting Nugget back over the dialog, so no tap landed).
+     */
+    static java.util.List<String> permissionPackages(Context ctx) {
+        java.util.List<String> out = new java.util.ArrayList<>();
+        android.content.pm.PackageManager pm = ctx.getPackageManager();
+        for (String p : new String[]{"com.android.permissioncontroller", "com.google.android.permissioncontroller"}) {
+            try { pm.getPackageInfo(p, 0); out.add(p); } catch (Exception ignored) { }
+        }
+        try {
+            android.content.pm.ResolveInfo ri = pm.resolveActivity(
+                    new Intent("android.content.pm.action.REQUEST_PERMISSIONS"), 0);
+            if (ri != null && ri.activityInfo != null) {
+                String p = ri.activityInfo.packageName;
+                if (p != null && !"android".equals(p) && !out.contains(p)) out.add(p);
+            }
+        } catch (Exception ignored) { }
+        return out;
+    }
+
+    /** The system screens a locked app may bring up: the package installer and permission dialogs. */
+    static java.util.List<String> helperPackages(Context ctx) {
+        java.util.List<String> out = installerPackages(ctx);
+        for (String p : permissionPackages(ctx)) if (!out.contains(p)) out.add(p);
+        return out;
+    }
+
+    /** What lock task lets run: the kiosk app, this client, the package installer and permission dialogs. */
     static String[] lockTaskAllowlist(Context ctx, String pkg) {
         java.util.List<String> l = new java.util.ArrayList<>();
         l.add(pkg);
         l.add(ctx.getPackageName());
-        for (String p : installerPackages(ctx)) if (!l.contains(p)) l.add(p);
+        for (String p : helperPackages(ctx)) if (!l.contains(p)) l.add(p);
         return l.toArray(new String[0]);
     }
 
     /**
      * Whether the app in front is fine inside the lock: the kiosk app, this client's own
-     * screens (staff PIN pad, re-lock cover), or the package installer while the kiosk app
-     * updates itself. The watchdog must not relaunch the kiosk app over the installer, or
+     * screens (staff PIN pad, re-lock cover), the package installer while the kiosk app
+     * updates itself, or a permission dialog it asked for. The watchdog must not relaunch the kiosk app over the installer, or
      * the update is cut off half way.
      */
     static boolean allowedInFront(Context ctx, String pkg, String fg) {
         if (fg == null) return false;
         if (fg.equals(pkg) || fg.equals(ctx.getPackageName())) return true;
-        return installerPackages(ctx).contains(fg);
+        return helperPackages(ctx).contains(fg);
     }
 
     /** Apply kiosk config and persist it so it survives reboots. */
