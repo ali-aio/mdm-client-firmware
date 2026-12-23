@@ -96,7 +96,41 @@ public class KioskManager {
     static boolean allowedInFront(Context ctx, String pkg, String fg) {
         if (fg == null) return false;
         if (fg.equals(pkg) || fg.equals(ctx.getPackageName())) return true;
-        return helperPackages(ctx).contains(fg);
+        if (!helperPackages(ctx).contains(fg)) return false;
+        // A helper is fine only while it is working for a live kiosk app (1.22.21). An update
+        // kills the app, and a permission dialog it had open stays behind on its own: taps
+        // land but it never closes, with the launcher showing through (23 Dec, T7 080). So
+        // with the app gone and no install of it under way, the app is put back.
+        return isProcessRunning(ctx, pkg) || isInstalling(ctx, pkg);
+    }
+
+    /** Whether pkg has a live process (this client runs as system, so it sees them all). */
+    static boolean isProcessRunning(Context ctx, String pkg) {
+        try {
+            ActivityManager am = (ActivityManager) ctx.getSystemService(Context.ACTIVITY_SERVICE);
+            List<ActivityManager.RunningAppProcessInfo> ps = am != null ? am.getRunningAppProcesses() : null;
+            if (ps == null) return true; // can't tell: don't fight the helper
+            for (ActivityManager.RunningAppProcessInfo p : ps) {
+                if (p.pkgList != null) for (String n : p.pkgList) if (pkg.equals(n)) return true;
+            }
+            return false;
+        } catch (Exception e) {
+            Log.e(TAG, "isProcessRunning error: " + e.getMessage());
+            return true;
+        }
+    }
+
+    /** Whether an install session for pkg is under way (its update is going in). */
+    static boolean isInstalling(Context ctx, String pkg) {
+        try {
+            for (android.content.pm.PackageInstaller.SessionInfo si
+                    : ctx.getPackageManager().getPackageInstaller().getAllSessions()) {
+                if (pkg.equals(si.getAppPackageName()) && si.isActive()) return true;
+            }
+        } catch (Exception e) {
+            Log.e(TAG, "isInstalling error: " + e.getMessage());
+        }
+        return false;
     }
 
     /** Apply kiosk config and persist it so it survives reboots. */
@@ -192,7 +226,10 @@ public class KioskManager {
                     }
                     intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
                     boolean running = findRunningTaskId(ctx, pkg) >= 0;
-                    if (running) {
+                    // Also clear when a helper is left on top of the app's task with the app
+                    // gone (an orphan permission dialog after an update): a plain launch
+                    // would join that task and keep the dialog under the app (1.22.21).
+                    if (running || (fg != null && helperPackages(ctx).contains(fg))) {
                         // A live task won't re-create its activity on a plain relaunch, so
                         // setLockTaskEnabled would be a no-op — clear it to force a fresh start.
                         intent.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TASK);

@@ -781,6 +781,30 @@ public class MdmService extends Service {
         enforceKioskLock();
     }
 
+    /**
+     * The locked app was just updated (1.22.21). The update closed its task, which ended lock
+     * task; the drop handler may have spent its re-lock tries while the new version was still
+     * going in, leaving the device unlocked until the next poll. Now that it is installed,
+     * re-lock at once with a fresh budget.
+     */
+    private void onKioskAppReplaced(Intent intent) {
+        if (!Intent.ACTION_PACKAGE_REPLACED.equals(intent.getAction())) return;
+        String changed = intent.getData() != null ? intent.getData().getSchemeSpecificPart() : null;
+        if (changed == null || !kioskWanted()) return;
+        JSONObject cfg = KioskManager.loadConfig(this);
+        if (cfg == null || !changed.equals(cfg.optString("kiosk_package", ""))) return;
+        Log.i(TAG, "kiosk app " + changed + " updated: re-locking");
+        relockHandler.post(() -> {
+            java.util.Arrays.fill(relockTimes, 0L);
+            relockHandler.removeCallbacks(relockRunnable);
+            if (!KioskManager.isProperlyLocked(this)) RelockCoverActivity.show(this);
+            relockHandler.postDelayed(relockRunnable, RELOCK_DELAY_MS);
+        });
+        // The lock often holds through the update (the installer's screen keeps it), so
+        // there is no drop to react to: check the front once the new version has settled.
+        relockHandler.postDelayed(this::enforceKioskLock, 4_000L);
+    }
+
     /** True when the device is currently in lock-task (kiosk) mode. */
     private boolean isInKioskLock() {
         try {
@@ -5039,6 +5063,7 @@ public class MdmService extends Service {
     // hardware with a faulty/loose pad connection), not just a single glitchy sample. Distinct
     // from -1 (charging off / unreadable).
     private static final int WLC_STATUS_FLAPPING = 2;
+    private volatile long wlcFlapLoggedAt = 0;
 
     // Last settled WLC value we logged at debug, so the ~1.3s watcher only writes a line when
     // the value actually changes (watcher thread only, like the rest of the settle state).
@@ -5067,8 +5092,14 @@ public class MdmService extends Service {
             }
         }
         if (edges >= WLC_SETTLE_MIN_EDGES) {
-            Log.w(TAG, "readSettledWlc: FLAPPING — " + edges + " edges across " + reads
-                    + " reads (~" + (reads * WLC_SETTLE_STEP_MS) + "ms window)");
+            // Once a minute at most: a line that never settles logged this every ~1.3 s and
+            // held the main logcat buffer to about four minutes (1.22.21).
+            long nowMs = SystemClock.elapsedRealtime();
+            if (nowMs - wlcFlapLoggedAt >= 60_000L) {
+                wlcFlapLoggedAt = nowMs;
+                Log.w(TAG, "readSettledWlc: FLAPPING — " + edges + " edges across " + reads
+                        + " reads (~" + (reads * WLC_SETTLE_STEP_MS) + "ms window)");
+            }
             return WLC_STATUS_FLAPPING;
         }
         // Only when it changed, and at verbose: the watcher calls this every ~1.3s, and logging
@@ -5175,6 +5206,7 @@ public class MdmService extends Service {
             @Override
             public void onReceive(Context context, Intent intent) {
                 Log.i(TAG, "Package changed, invalidating app cache; list goes once it settles");
+                onKioskAppReplaced(intent);
                 cachedInstalledApps = null;
                 // Push the refreshed app list as a keyframe so the dashboard reflects an
                 // install/uninstall in seconds instead of waiting for the HTTP safety-net
